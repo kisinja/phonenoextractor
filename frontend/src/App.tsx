@@ -1,5 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useCallback } from "react";
+import { useState, useCallback, type ChangeEvent, type DragEvent } from "react";
 
 // PDF.js via CDN - loaded dynamically
 const PDFJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
@@ -8,37 +7,74 @@ const PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf
 // Phone number regex — catches international, local Kenyan, US, and common formats
 const PHONE_REGEX = /\b(254\d{9}|0\d{9})\b/g;
 
-function cleanPhone(raw) {
+type Status = "idle" | "loading" | "done" | "error";
+
+interface PdfTextContent {
+  items: Array<{ str?: string }>;
+}
+
+interface PdfPage {
+  getTextContent: () => Promise<PdfTextContent>;
+}
+
+interface PdfDocument {
+  numPages: number;
+  getPage: (pageNumber: number) => Promise<PdfPage>;
+}
+
+interface PdfJsLib {
+  GlobalWorkerOptions: {
+    workerSrc: string;
+  };
+  getDocument: (params: { data: ArrayBuffer }) => { promise: Promise<PdfDocument> };
+}
+
+declare global {
+  interface Window {
+    pdfjsLib?: PdfJsLib;
+  }
+}
+
+function cleanPhone(raw: string): string {
   return raw.trim();
 }
 
-function deduplicatePhones(phones) {
+function deduplicatePhones(phones: string[]): string[] {
   return [...new Set(phones)];
 }
 
 export default function PhoneExtractor() {
-  const [status, setStatus] = useState("idle"); // idle | loading | done | error
-  const [phones, setPhones] = useState([]);
+  const [status, setStatus] = useState<Status>("idle");
+  const [phones, setPhones] = useState<string[]>([]);
   const [fileName, setFileName] = useState("");
   const [pageCount, setPageCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
   const [copied, setCopied] = useState(false);
 
-  const [copiedOne, setCopiedOne] = useState(false); // Track which single phone number was copied
+  const [copiedOne, setCopiedOne] = useState<string | null>(null);
 
-  const copyPhone = (phone) => {
+  const copyPhone = (phone: string) => {
     navigator.clipboard.writeText(phone).then(() => {
       setCopiedOne(phone);
-      setTimeout(() => setCopiedOne(false), 2000);
+      setTimeout(() => setCopiedOne(null), 2000);
     });
   };
 
-  const loadPdfJs = () =>
+  const loadPdfJs = (): Promise<PdfJsLib> =>
     new Promise((resolve, reject) => {
-      if (window.pdfjsLib) return resolve(window.pdfjsLib);
+      if (window.pdfjsLib) {
+        resolve(window.pdfjsLib);
+        return;
+      }
+
       const script = document.createElement("script");
       script.src = PDFJS_URL;
       script.onload = () => {
+        if (!window.pdfjsLib) {
+          reject(new Error("PDF.js loaded but not available on window"));
+          return;
+        }
+
         window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
         resolve(window.pdfjsLib);
       };
@@ -46,7 +82,7 @@ export default function PhoneExtractor() {
       document.head.appendChild(script);
     });
 
-  const extractFromFile = useCallback(async (file) => {
+  const extractFromFile = useCallback(async (file?: File) => {
     if (!file || file.type !== "application/pdf") {
       setErrorMsg("Please upload a valid PDF file.");
       setStatus("error");
@@ -68,7 +104,7 @@ export default function PhoneExtractor() {
       for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
         const content = await page.getTextContent();
-        allText += content.items.map((item) => item.str).join(" ") + "\n";
+        allText += content.items.map((item) => item.str ?? "").join(" ") + "\n";
       }
 
       const raw = allText.match(PHONE_REGEX) || [];
@@ -76,15 +112,15 @@ export default function PhoneExtractor() {
       const unique = deduplicatePhones(cleaned);
       setPhones(unique);
       setStatus("done");
-    } catch (e) {
-      console.error(e);
+    } catch (error) {
+      console.error(error);
       setErrorMsg("Could not read the PDF. It may be encrypted or corrupted.");
       setStatus("error");
     }
   }, []);
 
   const handleDrop = useCallback(
-    (e) => {
+    (e: DragEvent<HTMLLabelElement>) => {
       e.preventDefault();
       const file = e.dataTransfer.files[0];
       extractFromFile(file);
@@ -92,8 +128,8 @@ export default function PhoneExtractor() {
     [extractFromFile]
   );
 
-  const handleFileChange = (e) => {
-    extractFromFile(e.target.files[0]);
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    extractFromFile(e.target.files?.[0]);
     e.target.value = "";
   };
 
